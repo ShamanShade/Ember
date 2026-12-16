@@ -1,0 +1,62 @@
+# Builds the PS4 server (ps4/) into a PKG on every change to it, tests it first, and publishes it on
+# the Releases page as "Ember Server for PS4 (latest)". Run it by hand from the Actions tab too.
+name: Build PS4 server
+
+on:
+  push:
+    branches: [main]
+    paths: ["ps4/**", "tests/test_ps4_server.py", "tools/ps4_handover.py", ".github/workflows/build-ps4.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ps4-build
+  cancel-in-progress: true
+
+env:
+  OO_VERSION: v0.5.4
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download cJSON and SQLite
+        run: make -C ps4 deps
+
+      - name: Test it on Linux (same code, same database as the PC server)
+        run: |
+          pip install cryptography pyftpdlib
+          python tests/test_ps4_server.py | tee test.log
+          grep -q "ps4 server ok" test.log && grep -q "ps4 handover ok" test.log
+
+      - name: Get right.sprx from the toolchain release
+        run: |
+          curl -fsSL -o oo.tar.gz "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/$OO_VERSION/$OO_VERSION.tar.gz"
+          mkdir -p ps4/sce_sys/about
+          f=$(tar -tzf oo.tar.gz | grep 'samples/hello_world/sce_sys/about/right.sprx$' | head -1)
+          tar -xzf oo.tar.gz -O "$f" > ps4/sce_sys/about/right.sprx
+          test -s ps4/sce_sys/about/right.sprx
+
+      - name: Build the PKG
+        uses: OpenOrbis/toolchain-action@main
+        with:
+          version: ${{ env.OO_VERSION }}
+          command: cd ps4 && make
+
+      - name: Publish on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp ps4/IV0000-EMBR00001_00-EMBERSERVER00000.pkg Ember-Server-PS4.pkg
+          gh release delete ps4-latest --cleanup-tag --yes || true
+          gh release create ps4-latest Ember-Server-PS4.pkg --target "$GITHUB_SHA" --latest=false \
+            --title "Ember Server for PS4 (latest)" \
+            --notes "**Ember-Server-PS4.pkg** - the Ember server as a PS4 homebrew app (needs GoldHEN). Text chat only: see ps4/README.md for setup and what works. Built from commit ${GITHUB_SHA::7}."

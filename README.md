@@ -58,6 +58,11 @@ GitHub rebuilds the zip automatically every time the code changes, and checks ea
 "Windows protected your PC" the first time because the app isn't signed: click **More info > Run
 anyway**.
 
+## Hosting on a PS4
+
+A jailbroken PS4 can host Ember (text chat) and hand it back to your PC when it's off: see
+[ps4/README.md](ps4/README.md).
+
 ## Ember in a web browser
 
 The website is on GitHub: **https://shamanshade.github.io/Ember/**. No install, works on

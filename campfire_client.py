@@ -46,7 +46,7 @@ import voice
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # ---- The one server this client talks to: set in campfire_config.py
-from campfire_config import SERVER_HOST, SERVER_PORT, WEB_SERVER, WEB_URL  # noqa: E402
+from campfire_config import PS4_HOST, PS4_PORT, SERVER_HOST, SERVER_PORT, WEB_SERVER, WEB_URL  # noqa: E402
 USE_TLS = False              # set True once the server runs with --certfile/--keyfile
 TLS_CERT = "cert.pem"        # the server's certificate, shipped next to this file
 LOGIN_NOTE = ""              # optional extra line on the login screen
@@ -54,6 +54,7 @@ APP_ID = "Campfire.Client"   # Windows taskbar identity
 HELLO_TIMEOUT = 10           # seconds to wait for the server to greet us
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 LOCAL_TIMEOUT = 0.8          # how long to look for an Ember server on this PC before using SERVER_HOST
+PS4_TIMEOUT = 1.5            # how long to try the PS4 through your public address
 ADMIN_COMMANDS = {"kick", "ban", "unban", "ipban", "unipban", "mute", "unmute", "announce",
                   "clearhistory", "delroom", "resetpass", "bans", "voicekick", "delvoice"}
 MAX_LINE = 4 * 1024 * 1024    # GIF avatars are up to 1 MB
@@ -109,8 +110,8 @@ class Connection(QObject):
         except RuntimeError:            # the window went away while we were reading
             pass
 
-    def _open(self, host, timeout, local):
-        sock = socket.create_connection((host, self.port), timeout=timeout)
+    def _open(self, host, timeout, local, port=None):
+        sock = socket.create_connection((host, port or self.port), timeout=timeout)
         if self.use_tls:
             ctx = ssl.create_default_context(cafile=self.ca_file or None)
             if local:                            # same certificate, but it was made for the public address
@@ -118,13 +119,14 @@ class Connection(QObject):
             sock = ctx.wrap_socket(sock, server_hostname=None if local else host)
         return sock
 
-    def _try_local(self):
-        """If the Ember server runs on this PC, use it: from inside your own network your public
-        address usually can't be reached. It has to answer like an Ember server, quickly."""
+    def _probe(self, host, port, timeout, local):
+        """An Ember server at host:port that answers quickly: (sock, stream, hello), or None.
+        From inside your own network your public address usually can't be reached, so the app
+        looks on this PC and on the PS4 (campfire_config.PS4_HOST) before SERVER_HOST."""
         sock = None
         try:
-            sock = self._open("127.0.0.1", LOCAL_TIMEOUT, True)
-            sock.settimeout(LOCAL_TIMEOUT)
+            sock = self._open(host, timeout, local, port)
+            sock.settimeout(timeout)
             stream = sock.makefile("rb")
             first = json.loads(stream.readline(4096))
             if isinstance(first, dict) and first.get("t") in ("hello", "kicked"):
@@ -138,13 +140,23 @@ class Connection(QObject):
                 pass
         return None
 
+    def _candidates(self):
+        """(host, port, timeout, local) to try first: this PC, then the PS4 at home, then the PS4
+        from outside. While the PS4 hosts, tools/ps4_handover.py keeps the PC server stopped."""
+        yield "127.0.0.1", self.port, LOCAL_TIMEOUT, True
+        if PS4_HOST and not self.use_tls:                  # the PS4 server has no TLS
+            yield PS4_HOST, PS4_PORT, LOCAL_TIMEOUT, True
+            yield self.host, PS4_PORT, PS4_TIMEOUT, False
+
     def _run(self):
-        first = None
-        found = self._try_local() if self.try_local else None
-        if found is not None:
-            sock, stream, first = found
-            self.host, self.local = "127.0.0.1", True
-        else:
+        first = found = None
+        for host, port, timeout, local in (self._candidates() if self.try_local else ()):
+            found = self._probe(host, port, timeout, local)
+            if found is not None:
+                sock, stream, first = found
+                self.host, self.port, self.local = host, port, local
+                break
+        if found is None:
             try:
                 sock = self._open(self.host, 8, self.local)
                 stream = sock.makefile("rb")
