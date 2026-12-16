@@ -8,3 +8,10 @@ build/
 dist/
 campfire_server.log
 _version.py
+ps4/deps/
+ps4/ember_ps4_host
+ps4/eboot.bin
+ps4/pkg.gp4
+ps4/*.pkg
+ps4/sce_sys/param.sfo
+ps4/sce_sys/about/
