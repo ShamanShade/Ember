@@ -19,7 +19,7 @@ env:
   OO_VERSION: v0.5.4
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,26 +37,82 @@ jobs:
           python tests/test_ps4_server.py | tee test.log
           grep -q "ps4 server ok" test.log && grep -q "ps4 handover ok" test.log
 
-      - name: Get right.sprx from the toolchain release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps4-deps
+          path: ps4/deps
+
+  pkg:
+    needs: test
+    runs-on: ubuntu-latest
+    # The toolchain's own setup (its Dockerfile): Ubuntu 20.04 with clang 12, ICU 66 and OpenSSL 1.1
+    container: ubuntu:20.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEBIAN_FRONTEND: noninteractive
+      OO_PS4_TOOLCHAIN: /opt/OpenOrbisSDK
+    steps:
+      - name: Install build tools and the OpenOrbis toolchain
         run: |
-          curl -fsSL -o oo.tar.gz "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/$OO_VERSION/$OO_VERSION.tar.gz"
-          mkdir -p ps4/sce_sys/about
-          f=$(tar -tzf oo.tar.gz | grep 'samples/hello_world/sce_sys/about/right.sprx$' | head -1)
-          tar -xzf oo.tar.gz -O "$f" > ps4/sce_sys/about/right.sprx
-          test -s ps4/sce_sys/about/right.sprx
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang-12 lld-12 llvm-12 libicu66 libssl1.1 \
+            ca-certificates curl tar
+          ln -sf /usr/bin/clang-12 /usr/local/bin/clang
+          ln -sf /usr/bin/ld.lld-12 /usr/local/bin/ld.lld
+          mkdir -p "$OO_PS4_TOOLCHAIN"
+          # the release's Linux tarball (its file name has changed between releases)
+          urls=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/tags/$OO_VERSION" |
+            grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4)
+          echo "$urls"
+          url=$(echo "$urls" | grep -i 'linux.*\.tar\.gz$' | head -1)
+          [ -n "$url" ] || url=$(echo "$urls" | grep '\.tar\.gz$' | head -1)
+          curl -fsSL -o oo.tar.gz "$url"
+          tar -xzf oo.tar.gz -C "$OO_PS4_TOOLCHAIN"
+          # some tarballs wrap everything in a folder: move its contents up
+          [ -e "$OO_PS4_TOOLCHAIN/link.x" ] || mv "$(dirname "$(find "$OO_PS4_TOOLCHAIN" -name link.x | head -1)")"/* "$OO_PS4_TOOLCHAIN"/
+          ls "$OO_PS4_TOOLCHAIN" "$OO_PS4_TOOLCHAIN/bin/linux"
+
+      - uses: actions/checkout@v4
+
+      - name: Get the toolchain's sources (for right.sprx)
+        uses: actions/checkout@v4
+        with:
+          repository: OpenOrbis/OpenOrbis-PS4-Toolchain
+          ref: ${{ env.OO_VERSION }}
+          path: oo
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps4-deps
+          path: ps4/deps
 
       - name: Build the PKG
-        uses: OpenOrbis/toolchain-action@main
+        run: |
+          make -C oo/src/modules/right
+          mkdir -p ps4/sce_sys/about
+          cp oo/src/modules/right/right.sprx ps4/sce_sys/about/
+          make -C ps4
+          cp ps4/IV0000-EMBR00001_00-EMBERSERVER00000.pkg Ember-Server-PS4.pkg
+
+      - uses: actions/upload-artifact@v4
         with:
-          version: ${{ env.OO_VERSION }}
-          command: cd ps4 && make
+          name: Ember-Server-PS4
+          path: Ember-Server-PS4.pkg
+
+  publish:
+    needs: pkg
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ember-Server-PS4
 
       - name: Publish on the Releases page
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp ps4/IV0000-EMBR00001_00-EMBERSERVER00000.pkg Ember-Server-PS4.pkg
-          gh release delete ps4-latest --cleanup-tag --yes || true
-          gh release create ps4-latest Ember-Server-PS4.pkg --target "$GITHUB_SHA" --latest=false \
+          gh release delete ps4-latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create ps4-latest Ember-Server-PS4.pkg --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "Ember Server for PS4 (latest)" \
             --notes "**Ember-Server-PS4.pkg** - the Ember server as a PS4 homebrew app (needs GoldHEN). Text chat only: see ps4/README.md for setup and what works. Built from commit ${GITHUB_SHA::7}."
