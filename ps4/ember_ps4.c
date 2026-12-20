@@ -37,7 +37,7 @@ static void signal_ignore_pipe(void) { signal(SIGPIPE, SIG_IGN); }
 #include "sqlite3.h"
 #include "scrypt.h"
 
-#define SERVER_VERSION "ps4-lite-1"
+#define SERVER_VERSION "ps4-lite-2"
 #define MAX_LINE (2 * 1024 * 1024)      /* same as server.py */
 #define MAX_OUT (8 * 1024 * 1024)       /* a reader this far behind is dropped */
 #define MAX_TEXT 2000
@@ -102,6 +102,34 @@ static char *path(const char *name) {      /* not reentrant: one path at a time 
 }
 
 static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+
+static void trace(const char *fmt, ...) {
+    /* startup steps in log.txt, written at once: after a crash it shows the last step that worked.
+       The PC prints it (tools/ps4_handover.py) when the PS4 doesn't start serving. */
+    FILE *f = fopen(path("log.txt"), "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(f, "%.0f ", now());
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+}
+
+static void fail(const char *what) {
+    /* stay open with the reason on screen: an app that just quits looks like a crash */
+    trace("FAILED: %s", what);
+    while (1) {
+        notify("Ember can't start: %s", what);
+#ifndef EMBER_PS4
+        exit(1);
+#endif
+        sleep(30);
+    }
+}
 
 static int random_bytes(uint8_t *out, size_t n) {
     int fd = open("/dev/urandom", O_RDONLY);
@@ -864,9 +892,10 @@ static void wait_for_handover(void) {
     double until = now() + HANDOVER_WAIT;
     while (1) {
         if (exists(path("go"))) {
+            trace("handover: got go");
             if (exists(path("campfire.db.incoming"))) {
                 unlink(path("campfire.db-journal")); unlink(path("campfire.db-wal")); unlink(path("campfire.db-shm"));
-                rename(path("campfire.db.incoming"), path("campfire.db"));
+                trace("handover: rename %s", rename(path("campfire.db.incoming"), path("campfire.db")) ? strerror(errno) : "ok");
             }
             unlink(path("go"));
             break;
@@ -881,28 +910,35 @@ static void wait_for_handover(void) {
     unlink(path("waiting"));
 }
 
-static int open_db(void) {
-    /* unix-none: no file locks (only this app uses the file, and PS4 locking is unreliable) */
-    if (sqlite3_open_v2(path("campfire.db"), &db, SQLITE_OPEN_READWRITE, "unix-none") != SQLITE_OK) return 0;
-    /* the PC leaves it in WAL mode; exclusive locking lets SQLite read that without shared memory */
-    if (sqlite3_exec(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"
-                         " PRAGMA foreign_keys=ON;", NULL, NULL, NULL) != SQLITE_OK) {
-        notify("Ember: can't open the chat database (%s)", sqlite3_errmsg(db));
-        return 0;
+static void open_db(void) {
+    static char why[300];
+    trace("db: open");
+    /* unix-none: no file locks (only this app uses the file, and PS4 locking is unreliable).
+       The PC sends it in rollback-journal mode: this build has no WAL support. */
+    if (sqlite3_open_v2(path("campfire.db"), &db, SQLITE_OPEN_READWRITE, "unix-none") != SQLITE_OK) {
+        snprintf(why, sizeof why, "can't open the chat database (%s)", sqlite3_errmsg(db));
+        fail(why);
     }
+    trace("db: pragmas");
+    if (sqlite3_exec(db, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+                     NULL, NULL, NULL) != SQLITE_OK) {
+        snprintf(why, sizeof why, "can't read the chat database (%s)", sqlite3_errmsg(db));
+        fail(why);
+    }
+    trace("db: schema");
     /* columns server.py adds over time: refuse an old database instead of half-working */
     static const char *need[] = {"SELECT pending, deleted, deco, avhash, muted_until FROM users",
                                  "SELECT edited, file_id FROM messages", "SELECT 1 FROM blocks, room_roles, user_roles, ip_bans", NULL};
     for (int i = 0; need[i]; i++) {
         sqlite3_stmt *st;
         if (sqlite3_prepare_v2(db, need[i], -1, &st, NULL) != SQLITE_OK) {
-            notify("Ember: the chat database is from an old server - update the PC server and hand over again (%s)",
-                   sqlite3_errmsg(db));
-            return 0;
+            snprintf(why, sizeof why, "the chat database is from an old server - update it and hand over again (%s)",
+                     sqlite3_errmsg(db));
+            fail(why);
         }
         sqlite3_finalize(st);
     }
-    return 1;
+    trace("db: ok");
 }
 
 static int listen_on(int port) {
@@ -927,12 +963,17 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     mkdir(DATA_DIR, 0777);
 #endif
+    rename(path("log.txt"), path("log.prev.txt"));
+    trace("start, version " SERVER_VERSION);
     signal_ignore_pipe();
     wait_for_handover();
-    if (!open_db()) return 1;
+    open_db();
+    trace("snapshot");
     snapshot();
+    trace("listen");
     int lfd = listen_on(port);
-    if (lfd < 0) { notify("Ember: couldn't open port %d", port); return 1; }
+    if (lfd < 0) fail("couldn't open the server's port");
+    trace("running on port %d", port);
     notify("Ember server is running on port %d", port);
     double next_snap = now() + SNAPSHOT_EVERY;
     struct pollfd pf[MAX_SESSIONS + 1];
@@ -960,7 +1001,7 @@ int main(int argc, char **argv) {
             if (!s) continue;
             if (pf[k].revents & (POLLERR | POLLHUP | POLLNVAL)) s->dead = 1;
             if (pf[k].revents & POLLIN) {
-                char buf[65536];
+                static char buf[65536];            /* off the stack: the PS4 gives apps a small one */
                 ssize_t r = recv(s->fd, buf, sizeof buf, 0);
                 if (r <= 0) { if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) s->dead = 1; }
                 else {

@@ -51,6 +51,17 @@ def hello(host, port, timeout=2.0):
         return None
 
 
+def prepare_upload(db, out):
+    """A copy of db for the PS4: consistent (includes the -wal file) and in rollback-journal mode,
+    because the PS4 build of SQLite has no WAL support."""
+    src = sqlite3.connect(db)
+    dst = sqlite3.connect(out)
+    src.backup(dst)
+    dst.execute("PRAGMA journal_mode=DELETE")
+    dst.close()
+    src.close()
+
+
 class Handover:
     def __init__(self, ps4, ps4_port, ftp_port, ps4_dir, db, server_args, pc_port):
         self.ps4, self.ps4_port, self.ftp_port, self.dir = ps4, ps4_port, ftp_port, ps4_dir.rstrip("/")
@@ -83,7 +94,7 @@ class Handover:
     def stop_pc(self):
         if not self.pc_running():
             return
-        log("PS4 is taking over: stopping the server on this PC")
+        log("Stopping the server on this PC")
         self.proc.terminate()
         try:
             self.proc.wait(15)
@@ -128,11 +139,7 @@ class Handover:
             os.remove(tmp)
         if os.path.exists(self.db):
             shutil.copy2(self.db, self.db + ".before-ps4")      # a backup, in case anything goes wrong
-            src = sqlite3.connect(self.db)
-            dst = sqlite3.connect(tmp)
-            src.backup(dst)                                      # consistent, includes the -wal file
-            dst.close()
-            src.close()
+            prepare_upload(self.db, tmp)
         else:
             log(f"No {self.db} yet: run the server on this PC once first (it creates the database)")
             return
@@ -153,7 +160,11 @@ class Handover:
                 log("The PS4 is hosting Ember now")
                 return
             time.sleep(1)
-        log("The PS4 didn't start serving - check the Ember Server app on it")
+        log("The PS4 didn't start serving. What the Ember Server app on it wrote:")
+        try:
+            print((self.ps4_file(self.ftp(), "log.txt") or b"(no log)").decode(errors="replace"), flush=True)
+        except (OSError, ftplib.Error) as e:
+            log(f"(couldn't read its log: {e})")
 
     def pull_snapshot(self, f):
         """Copy the PS4's latest chat here, so this PC can carry on if the PS4 switches off."""
