@@ -1,7 +1,7 @@
 /* Ember Lite: the Ember chat server as a native PS4 homebrew app.
  *
  * It speaks the same line-JSON protocol as server.py and uses the same campfire.db, so the
- * desktop app connects to it unchanged and tools/ps4_handover.py can move the database between
+ * desktop app connects to it unchanged and ps4_handover.py on the PC can move the database between
  * the PS4 and the PC. Text chat only: channels, DMs, history, typing, blocks, mutes, bans and
  * the word filter. Everything else answers "isn't available while Ember runs on the PS4".
  *
@@ -37,7 +37,7 @@ static void signal_ignore_pipe(void) { signal(SIGPIPE, SIG_IGN); }
 #include "sqlite3.h"
 #include "scrypt.h"
 
-#define SERVER_VERSION "ps4-lite-2"
+#define SERVER_VERSION "ps4-lite-3"
 #define MAX_LINE (2 * 1024 * 1024)      /* same as server.py */
 #define MAX_OUT (8 * 1024 * 1024)       /* a reader this far behind is dropped */
 #define MAX_TEXT 2000
@@ -105,7 +105,7 @@ static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 
 static void trace(const char *fmt, ...) {
     /* startup steps in log.txt, written at once: after a crash it shows the last step that worked.
-       The PC prints it (tools/ps4_handover.py) when the PS4 doesn't start serving. */
+       The PC prints it (ps4_handover.py) when the PS4 doesn't start serving. */
     FILE *f = fopen(path("log.txt"), "a");
     if (!f) return;
     va_list ap;
@@ -875,7 +875,7 @@ static void accept_one(int lfd) {
 
 /* ------------------------------------------------------------------ database handover */
 static void snapshot(void) {
-    /* a consistent copy the PC can download any time (tools/ps4_handover.py) */
+    /* a consistent copy the PC can download any time (ps4_handover.py) */
     unlink(path("snapshot.tmp"));
     char sql[600];
     snprintf(sql, sizeof sql, "VACUUM INTO '%s'", path("snapshot.tmp"));
@@ -904,7 +904,7 @@ static void wait_for_handover(void) {
             unlink(path("campfire.db.incoming"));                    /* a handover that came too late */
             break;
         }
-        if (now() > until) { notify("Ember: no chat data yet - start tools/ps4_handover.py on your PC"); until = now() + 600; }
+        if (now() > until) { notify("Ember: no chat data yet - turn on Host on my PS4 in Ember Server on your PC"); until = now() + 600; }
         sleep(1);
     }
     unlink(path("waiting"));
@@ -916,7 +916,7 @@ static void open_db(void) {
     /* unix-none: no file locks (only this app uses the file, and PS4 locking is unreliable).
        The PC sends it in rollback-journal mode: this build has no WAL support. */
     if (sqlite3_open_v2(path("campfire.db"), &db, SQLITE_OPEN_READWRITE, "unix-none") != SQLITE_OK) {
-        snprintf(why, sizeof why, "can't open the chat database (%s)", sqlite3_errmsg(db));
+        snprintf(why, sizeof why, "can't open the chat database (%s, error %d)", sqlite3_errmsg(db), sqlite3_system_errno(db));
         fail(why);
     }
     trace("db: pragmas");

@@ -5,7 +5,7 @@ name: Build PS4 server
 on:
   push:
     branches: [main]
-    paths: ["ps4/**", "tests/test_ps4_server.py", "tools/ps4_handover.py", ".github/workflows/build-ps4.yml"]
+    paths: ["ps4/**", "tests/test_ps4_server.py", "ps4_handover.py", ".github/workflows/build-ps4.yml"]
   workflow_dispatch:
 
 permissions:
