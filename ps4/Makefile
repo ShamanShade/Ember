@@ -1,8 +1,8 @@
 # Builds the Ember Server PKG with the OpenOrbis PS4 toolchain (OO_PS4_TOOLCHAIN must point at it).
 # GitHub builds it for you: .github/workflows/build-ps4.yml. By hand, on Linux:
 #   make deps && make
-# deps/ holds cJSON and the SQLite amalgamation; sce_sys/about/right.sprx comes from the toolchain
-# release's samples (the workflow copies it).
+# deps/ holds cJSON and the SQLite amalgamation. sce_sys/about/right.sprx and sce_module/*.prx are
+# built from the toolchain's src/modules (build-and-copy.sh); the app won't start without libc.prx.
 
 TITLE       := Ember Server
 VERSION     := 1.00
@@ -40,7 +40,7 @@ deps:
 $(CONTENT_ID).pkg: pkg.gp4
 	$(PKGTOOL) pkg_build $< .
 
-pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png
+pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_module/libc.prx sce_module/libSceFios2.prx
 	$(TOOLCHAIN)/bin/linux/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
 
 sce_sys/param.sfo: Makefile

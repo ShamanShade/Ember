@@ -75,7 +75,7 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Get the toolchain's sources (for right.sprx)
+      - name: Get the toolchain's sources (for right.sprx and the libc the app loads)
         uses: actions/checkout@v4
         with:
           repository: OpenOrbis/OpenOrbis-PS4-Toolchain
@@ -89,9 +89,10 @@ jobs:
 
       - name: Build the PKG
         run: |
-          make -C oo/src/modules/right
-          mkdir -p ps4/sce_sys/about
-          cp oo/src/modules/right/right.sprx ps4/sce_sys/about/
+          (cd oo/src/modules && bash build-and-copy.sh)
+          mkdir -p ps4/sce_sys/about ps4/sce_module
+          cp oo/src/modules/right.sprx ps4/sce_sys/about/
+          cp oo/src/modules/libc.prx oo/src/modules/libSceFios2.prx ps4/sce_module/
           make -C ps4
           cp ps4/IV0000-EMBR00001_00-EMBERSERVER00000.pkg Ember-Server-PS4.pkg
 

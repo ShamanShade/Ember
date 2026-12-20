@@ -57,4 +57,5 @@ backup, `campfire.db.before-ps4`.
 GitHub builds the PKG on every change (`.github/workflows/build-ps4.yml`) and tests the same code on
 Linux first (`tests/test_ps4_server.py`). To build it yourself on Linux with the
 [OpenOrbis toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) installed: `make deps`,
-copy `right.sprx` from a toolchain sample into `sce_sys/about/`, then `make`.
+run the toolchain's `src/modules/build-and-copy.sh`, copy `right.sprx` into `sce_sys/about/` and
+`libc.prx` and `libSceFios2.prx` into `sce_module/`, then `make`.
