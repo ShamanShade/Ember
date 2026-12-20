@@ -2,7 +2,7 @@
 # (make deps downloads cJSON and SQLite into deps/, the same files the PKG is built from)
 DEPS ?= deps
 CFLAGS ?= -O2 -Wall -Wextra
-SQLITE_FLAGS = -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0
+SQLITE_FLAGS = -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_WAL -DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0
 
 ember_ps4_host: ember_ps4.c scrypt.c scrypt.h
 	$(CC) $(CFLAGS) -I$(DEPS) -o $@ ember_ps4.c scrypt.c $(DEPS)/cJSON.c $(DEPS)/sqlite3.o

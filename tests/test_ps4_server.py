@@ -114,7 +114,10 @@ def test_ps4_server():
         print("skipped: no compiler or no ps4/deps")
         return
     tmp = tempfile.mkdtemp()
-    make_db(os.path.join(tmp, "campfire.db.incoming"))
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import ps4_handover
+    make_db(os.path.join(tmp, "pc.db"))
+    ps4_handover.prepare_upload(os.path.join(tmp, "pc.db"), os.path.join(tmp, "campfire.db.incoming"))
     open(os.path.join(tmp, "go"), "w").close()       # as if the PC just handed over
     port = free_port()
     proc = subprocess.Popen([exe, tmp, str(port)])
@@ -138,6 +141,8 @@ def test_ps4_server():
         snap = sqlite3.connect(os.path.join(tmp, "snapshot.db"))
         assert snap.execute("SELECT name FROM users WHERE id=1").fetchone()[0] == "alice"
         snap.close()
+        log = open(os.path.join(tmp, "log.txt")).read()
+        assert "running on port" in log, log
     finally:
         proc.terminate()
         proc.wait(5)
