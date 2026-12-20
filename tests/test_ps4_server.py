@@ -114,7 +114,6 @@ def test_ps4_server():
         print("skipped: no compiler or no ps4/deps")
         return
     tmp = tempfile.mkdtemp()
-    sys.path.insert(0, os.path.join(ROOT, "tools"))
     import ps4_handover
     make_db(os.path.join(tmp, "pc.db"))
     ps4_handover.prepare_upload(os.path.join(tmp, "pc.db"), os.path.join(tmp, "campfire.db.incoming"))
@@ -163,7 +162,7 @@ async def say_and_read(port, text=None):
 
 
 def test_handover():
-    """PC -> PS4 -> PS4 switches off -> PC carries on with the PS4's chat (tools/ps4_handover.py)."""
+    """PC -> PS4 -> PS4 switches off -> PC carries on with the PS4's chat (ps4_handover.py)."""
     exe = build()
     try:
         from pyftpdlib.authorizers import DummyAuthorizer
@@ -175,7 +174,6 @@ def test_handover():
         print("skipped: no compiler, ps4/deps or pyftpdlib")
         return
     import threading
-    sys.path.insert(0, os.path.join(ROOT, "tools"))
     import ps4_handover
 
     tmp = tempfile.mkdtemp()
@@ -191,13 +189,15 @@ def test_handover():
     ftpd = FTPServer(("127.0.0.1", ftp_port), handler)
     threading.Thread(target=ftpd.serve_forever, kwargs={"handle_exit": False}, daemon=True).start()
     ps4 = subprocess.Popen([exe, ps4_dir, str(ps4_port)])
-    h = ps4_handover.Handover("127.0.0.1", ps4_port, ftp_port, "/data/ember", pc_db, [], pc_port)
+    h = ps4_handover.Handover("127.0.0.1", ps4_port, ftp_port, "/data/ember", pc_db,
+                              ps4_handover.PcProcess(pc_db, [], pc_port))
     try:
         for _ in range(50):                                   # the PS4 app says it's waiting
             if os.path.exists(os.path.join(ps4_dir, "waiting")):
                 break
             time.sleep(0.1)
         h.step()                                              # hand over
+        assert h.hosting == "ps4"
         assert ps4_handover.hello("127.0.0.1", ps4_port)["server"].startswith("ps4")
         assert asyncio.run(say_and_read(ps4_port, "said on the ps4")) == ["said on the ps4"]
         time.sleep(22)                                        # the PS4 saves a snapshot every 20 s
@@ -205,6 +205,7 @@ def test_handover():
         ps4.terminate()
         ps4.wait(5)
         h.step()                                              # PS4 gone: PC hosts
+        assert h.hosting == "pc"
         for _ in range(100):
             if ps4_handover.hello("127.0.0.1", pc_port, 0.5):
                 break

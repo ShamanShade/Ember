@@ -142,7 +142,7 @@ class Connection(QObject):
 
     def _candidates(self):
         """(host, port, timeout, local) to try first: this PC, then the PS4 at home, then the PS4
-        from outside. While the PS4 hosts, tools/ps4_handover.py keeps the PC server stopped."""
+        from outside. While the PS4 hosts, ps4_handover.py keeps the PC server stopped."""
         yield "127.0.0.1", self.port, LOCAL_TIMEOUT, True
         if PS4_HOST and not self.use_tls:                  # the PS4 server has no TLS
             yield PS4_HOST, PS4_PORT, LOCAL_TIMEOUT, True

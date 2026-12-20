@@ -28,13 +28,10 @@ avatars, friend requests, admin tools, and private channels (they're hidden). Th
 5. **Tell the app where the PS4 is.** In `campfire_config.py` set `PS4_HOST = "192.168.1.50"` and
    push to GitHub, so the Windows app is rebuilt and your friends get it. The app tries the PS4 first,
    then the PC.
-6. **On the PC, run the handover tool instead of the Ember Server window** (close that first):
-
-       python tools/ps4_handover.py
-
-   Leave it running (put a shortcut to it in your Startup folder). It runs the normal server
-   whenever the PS4 isn't hosting. Your server options go after `--`, for example
-   `python tools/ps4_handover.py -- --duckdns campfire-gh0st`.
+6. **On the PC, turn on the handover in the Ember Server window:** Settings > *Host on my PS4*,
+   type the PS4's address and tick the box. Leave the window open: it runs the server here whenever
+   the PS4 isn't hosting. (Without the window: `python ps4_handover.py --ps4 192.168.1.50`, with your
+   server options after `--`.)
 
 ## Every day
 

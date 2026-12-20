@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 import campfire_config
 import netcheck
+import ps4_handover
 import server as core
 import server_update
 from campfire_config import SERVER_HOST, WEB_SERVER, WEB_URL
@@ -264,6 +265,22 @@ def button(text, slot, kind=None):
         b.setObjectName(kind)
     b.clicked.connect(slot)
     return b
+
+
+class WindowServer:
+    """The window's own server, driven by ps4_handover from its thread."""
+
+    def __init__(self, win):
+        self.win = win
+
+    def running(self):
+        return self.win.st.loop is not None          # running, or still starting
+
+    def start(self):
+        self.win.on_gui(lambda: self.running() or self.win.toggle())
+
+    def stop(self):
+        self.win.on_gui(self.win.stop_for_ps4)
 
 
 class ServerWindow(QMainWindow):
@@ -857,6 +874,32 @@ class ServerWindow(QMainWindow):
     def build_settings(self):
         w = QWidget()
         v = QVBoxLayout(w)
+        v.addWidget(QLabel("<b>Host on my PS4</b>"))
+        info = QLabel("With the Ember Server app on a jailbroken PS4 (see ps4/README.md), the PS4 hosts the chat "
+                      "while that app is open and this server takes over when it isn't. Text chat only while the "
+                      "PS4 hosts. Needs GoldHEN's FTP server on, and port " + str(ps4_handover.PS4_PORT) +
+                      " forwarded to the PS4. Then open the app on the PS4: this server hands the chat over by itself.")
+        info.setWordWrap(True)
+        info.setStyleSheet("color:#949ba4")
+        v.addWidget(info)
+        row = QHBoxLayout()
+        self.ps4_on = QCheckBox("Host on my PS4 when it's on")
+        row.addWidget(self.ps4_on)
+        self.ps4_host = QLineEdit(prefs.value("ps4/host", ps4_handover.PS4_HOST))
+        self.ps4_host.setPlaceholderText("PS4's address on your home network, e.g. 192.168.1.50")
+        row.addWidget(self.ps4_host, 1)
+        v.addLayout(row)
+        self.ps4_status = QLabel()
+        self.ps4_status.setWordWrap(True)
+        v.addWidget(self.ps4_status)
+        self.ps4: ps4_handover.Handover | None = None
+        self.ps4_timer = QTimer(self, interval=2000, timeout=self.show_ps4)
+        self.ps4_on.setChecked(prefs.value("ps4/on", False, type=bool) and bool(self.ps4_host.text().strip()))
+        self.ps4_on.toggled.connect(self.set_ps4)
+        if self.ps4_on.isChecked():
+            QTimer.singleShot(1500, lambda: self.set_ps4(True))    # after the server has started
+
+        v.addSpacing(18)
         title = QLabel("<b>GIF search (GIPHY)</b>")
         v.addWidget(title)
         info = QLabel("Paste your GIPHY API key to turn on GIF search in everyone's emoji picker. "
@@ -958,6 +1001,57 @@ class ServerWindow(QMainWindow):
         v.addLayout(row)
         v.addStretch()
         return w
+
+    def on_gui(self, fn):
+        """Run fn on the GUI thread and wait for it (for ps4_handover's thread)."""
+        done = threading.Event()
+
+        def run():
+            try:
+                fn()
+            finally:
+                done.set()
+        self.invoke.emit(run)
+        done.wait(30)
+
+    def stop_for_ps4(self):
+        if self.st.running:
+            self.st.stop()
+            self.set_running(False)
+            log.info("Server stopped: the PS4 is hosting the chat")
+
+    def set_ps4(self, on):
+        if self.ps4:
+            self.ps4.stop()
+            self.ps4 = None
+        host = self.ps4_host.text().strip()
+        if on and not host:
+            self.ps4_on.setChecked(False)
+            QMessageBox.information(self, "Host on my PS4", "Type the PS4's address first (PS4: Settings > Network "
+                                    "> View Connection Status > IP Address).")
+            return
+        prefs.setValue("ps4/on", on)
+        prefs.setValue("ps4/host", host)
+        self.ps4_host.setEnabled(not on)
+        if on:
+            self.ps4 = ps4_handover.Handover(host, ps4_handover.PS4_PORT, 2121, "/data/ember",
+                                             os.path.abspath(self.args.db), WindowServer(self))
+            threading.Thread(target=self.ps4.run, kwargs={"stop_pc_at_end": False}, daemon=True).start()
+            self.ps4_timer.start()
+        else:
+            self.ps4_timer.stop()
+            if not self.st.running and self.st.loop is None:
+                self.toggle()                                 # the PS4 had it: host here again
+        self.show_ps4()
+
+    def show_ps4(self):
+        state = self.ps4.hosting if self.ps4 else "off"
+        self.ps4_status.setText({
+            "off": '<span style="color:#949ba4">Off: this PC always hosts</span>',
+            "starting": "Looking for the PS4...",
+            "pc": '<span style="color:#23a55a">●</span> This PC is hosting (the Ember Server app on the PS4 isn\'t open)',
+            "ps4": '<span style="color:#5865f2">●</span> The PS4 is hosting the chat - the server here is stopped',
+        }[state])
 
     def load_settings(self):
         if not self.st.running:
@@ -1541,6 +1635,8 @@ class ServerWindow(QMainWindow):
         self.log_view.appendPlainText(line)
 
     def closeEvent(self, ev):
+        if self.ps4:
+            self.ps4.stop()
         if self.st.running:
             n = len(self.snap.get("online", []))
             if n and QMessageBox.question(self, "Quit", f"{n} people are online. Stop the server and quit?") \

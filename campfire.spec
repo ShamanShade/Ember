@@ -6,7 +6,7 @@
 datas = [("icon.png", "."), ("avatar.png", "."), ("icon.ico", "."), ("web", "web"), ("decorations", "decorations")]   # web: the web app the server hands out
 hidden = ["voice", "video", "transfers", "emoji_data", "updater", "_version", "server", "server_gui", "server_update", "webserver", "certs", "games",
           "campfire_config", "netcheck", "PIL.Image", "PIL.ImageSequence", "PIL.GifImagePlugin",
-          "campfire_client"]   # _version.py is written by the GitHub build (1.0.<build number>)
+          "campfire_client", "ps4_handover"]   # _version.py is written by the GitHub build (1.0.<build number>)
 
 
 def analysis(script):
