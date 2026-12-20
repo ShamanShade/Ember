@@ -37,7 +37,7 @@ static void signal_ignore_pipe(void) { signal(SIGPIPE, SIG_IGN); }
 #include "sqlite3.h"
 #include "scrypt.h"
 
-#define SERVER_VERSION "ps4-lite-3"
+#define SERVER_VERSION "ps4-lite-4"
 #define MAX_LINE (2 * 1024 * 1024)      /* same as server.py */
 #define MAX_OUT (8 * 1024 * 1024)       /* a reader this far behind is dropped */
 #define MAX_TEXT 2000
@@ -183,6 +183,8 @@ static const char *jstr(cJSON *msg, const char *key) {   /* a string field, or "
 
 /* ------------------------------------------------------------------ database */
 static sqlite3 *db;
+static char sqlite_said[256];        /* SQLite's last log line: names the system call that failed */
+
 
 static sqlite3_stmt *q(const char *sql, const char *types, ...) {
     /* types: i = int64, d = double, s = text, b = blob (ptr, len) */
@@ -881,7 +883,7 @@ static void snapshot(void) {
     snprintf(sql, sizeof sql, "VACUUM INTO '%s'", path("snapshot.tmp"));
     if (sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK && rename(path("snapshot.tmp"), path("snapshot.db")) == 0)
         dirty = 0;
-    else notify("Ember: couldn't save a snapshot (%s)", sqlite3_errmsg(db));
+    else notify("Ember: couldn't save a snapshot (%s: %s)", sqlite3_errmsg(db), sqlite_said);
 }
 
 static void wait_for_handover(void) {
@@ -910,19 +912,32 @@ static void wait_for_handover(void) {
     unlink(path("waiting"));
 }
 
+static void sqlite_log(void *unused, int code, const char *msg) {
+    (void)unused;
+    snprintf(sqlite_said, sizeof sqlite_said, "%s", msg);
+    trace("sqlite %d: %s", code, msg);
+}
+
+static int lstat_via_stat(const char *p, struct stat *st) { return stat(p, st); }
+
 static void open_db(void) {
-    static char why[300];
+    static char why[400];
+    sqlite3_config(SQLITE_CONFIG_LOG, sqlite_log, NULL);       /* must come before SQLite starts */
+    /* the PS4 has no lstat() (error 78, "not implemented"): SQLite only uses it to follow symlinks */
+    sqlite3_vfs *vfs = sqlite3_vfs_find("unix-none");
+    if (vfs && vfs->xSetSystemCall) vfs->xSetSystemCall(vfs, "lstat", (sqlite3_syscall_ptr)lstat_via_stat);
     trace("db: open");
     /* unix-none: no file locks (only this app uses the file, and PS4 locking is unreliable).
        The PC sends it in rollback-journal mode: this build has no WAL support. */
     if (sqlite3_open_v2(path("campfire.db"), &db, SQLITE_OPEN_READWRITE, "unix-none") != SQLITE_OK) {
-        snprintf(why, sizeof why, "can't open the chat database (%s, error %d)", sqlite3_errmsg(db), sqlite3_system_errno(db));
+        snprintf(why, sizeof why, "can't open the chat database (%s, error %d: %s)", sqlite3_errmsg(db),
+                 sqlite3_system_errno(db), sqlite_said);
         fail(why);
     }
     trace("db: pragmas");
     if (sqlite3_exec(db, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
                      NULL, NULL, NULL) != SQLITE_OK) {
-        snprintf(why, sizeof why, "can't read the chat database (%s)", sqlite3_errmsg(db));
+        snprintf(why, sizeof why, "can't read the chat database (%s: %s)", sqlite3_errmsg(db), sqlite_said);
         fail(why);
     }
     trace("db: schema");
