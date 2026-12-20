@@ -37,7 +37,7 @@ static void signal_ignore_pipe(void) { signal(SIGPIPE, SIG_IGN); }
 #include "sqlite3.h"
 #include "scrypt.h"
 
-#define SERVER_VERSION "ps4-lite-4"
+#define SERVER_VERSION "ps4-lite-5"
 #define MAX_LINE (2 * 1024 * 1024)      /* same as server.py */
 #define MAX_OUT (8 * 1024 * 1024)       /* a reader this far behind is dropped */
 #define MAX_TEXT 2000
@@ -918,14 +918,54 @@ static void sqlite_log(void *unused, int code, const char *msg) {
     trace("sqlite %d: %s", code, msg);
 }
 
-static int lstat_via_stat(const char *p, struct stat *st) { return stat(p, st); }
+/* The PS4 leaves out some system calls ("error 78": not implemented). SQLite lets an app swap the
+   ones it uses: these try the real call and fill in from calls the PS4 does have. */
+static int lstat_via_stat(const char *p, struct stat *st) { return stat(p, st); }   /* only follows symlinks */
+
+static int fstat_safe(int fd, struct stat *st) {
+    if (fstat(fd, st) == 0) return 0;
+    if (errno != ENOSYS) return -1;
+    off_t here = lseek(fd, 0, SEEK_CUR), end = lseek(fd, 0, SEEK_END);   /* SQLite needs the size */
+    if (here < 0 || end < 0) return -1;
+    lseek(fd, here, SEEK_SET);
+    memset(st, 0, sizeof *st);
+    st->st_mode = S_IFREG | 0644;
+    st->st_nlink = 1;
+    st->st_size = end;
+    st->st_blksize = 4096;
+    return 0;
+}
+
+static int access_safe(const char *p, int mode) {
+    if (access(p, mode) == 0) return 0;
+    if (errno != ENOSYS) return -1;
+    struct stat st;
+    return stat(p, &st);              /* SQLite only asks whether a file exists or can be written */
+}
+
+static int fsync_works(void) {
+    int fd = open(path("fsync.probe"), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) return 0;
+    int ok = write(fd, "x", 1) == 1 && fsync(fd) == 0;
+    close(fd);
+    unlink(path("fsync.probe"));
+    return ok;
+}
 
 static void open_db(void) {
     static char why[400];
     sqlite3_config(SQLITE_CONFIG_LOG, sqlite_log, NULL);       /* must come before SQLite starts */
     /* the PS4 has no lstat() (error 78, "not implemented"): SQLite only uses it to follow symlinks */
     sqlite3_vfs *vfs = sqlite3_vfs_find("unix-none");
-    if (vfs && vfs->xSetSystemCall) vfs->xSetSystemCall(vfs, "lstat", (sqlite3_syscall_ptr)lstat_via_stat);
+    if (vfs && vfs->xSetSystemCall) {
+        vfs->xSetSystemCall(vfs, "lstat", (sqlite3_syscall_ptr)lstat_via_stat);
+        vfs->xSetSystemCall(vfs, "fstat", (sqlite3_syscall_ptr)fstat_safe);
+        vfs->xSetSystemCall(vfs, "access", (sqlite3_syscall_ptr)access_safe);
+    }
+    /* without a working fsync SQLite can't finish any write: then skip syncing (the PC's 20-second
+       copies are the safety net) */
+    const char *sync = fsync_works() ? "FULL" : "OFF";
+    trace("db: synchronous=%s", sync);
     trace("db: open");
     /* unix-none: no file locks (only this app uses the file, and PS4 locking is unreliable).
        The PC sends it in rollback-journal mode: this build has no WAL support. */
@@ -935,8 +975,9 @@ static void open_db(void) {
         fail(why);
     }
     trace("db: pragmas");
-    if (sqlite3_exec(db, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
-                     NULL, NULL, NULL) != SQLITE_OK) {
+    char pragmas[120];
+    snprintf(pragmas, sizeof pragmas, "PRAGMA journal_mode=DELETE; PRAGMA synchronous=%s; PRAGMA foreign_keys=ON;", sync);
+    if (sqlite3_exec(db, pragmas, NULL, NULL, NULL) != SQLITE_OK) {
         snprintf(why, sizeof why, "can't read the chat database (%s: %s)", sqlite3_errmsg(db), sqlite_said);
         fail(why);
     }
