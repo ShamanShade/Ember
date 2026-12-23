@@ -95,7 +95,10 @@ except ImportError:
     SERVER_VERSION = "dev"
 # what this server understands; the app checks before using newer things
 FEATURES = ["profile", "admin_channels", "delete_msg", "saved_dms", "profiles", "gif_avatars", "web", "activity", "profile_style", "replies", "reactions",
-            "edit", "typing", "signup", "roles", "account", "server_update", "safety"]
+            "edit", "typing", "signup", "roles", "account", "server_update", "safety", "panel"]
+# P0ltergeist's Ember panel can be signed in beside the app: it gets copies of these, and may only do these
+PANEL_NEWS = {"msg", "dm", "msg_deleted", "msg_edited", "cleared", "friends", "rooms", "user_join", "user_leave", "user_update"}
+PANEL_MAY = {"ping", "history", "dm_history", "msg", "dm", "activity"}
 
 
 def local_ip() -> str:
@@ -814,11 +817,15 @@ class Session:
     transfer: bool = False                                 # a file-transfer connection, not a chat one
     web: bool = False                                      # the web app (WebSocket)
     web_token: str = ""                                    # lets that browser fetch/send files over HTTP
+    companion: bool = False                                # P0ltergeist's panel, not the full app
+    panel: "Session | None" = None                         # the panel signed in beside this app
     closed: bool = False
 
     def send(self, obj: dict):
         if self.closed:
             return
+        if self.panel is not None and obj.get("t") in PANEL_NEWS:
+            self.panel.send(obj)
         try:
             self.writer.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
         except Exception:
@@ -967,6 +974,10 @@ class Server:
         for s in list(self.online.values()):
             if s is not exclude:
                 s.send(obj)
+
+    def everyone(self):
+        """Every signed-in connection, panels first so none is left on when its app is dropped."""
+        return [x for s in list(self.online.values()) for x in (s.panel, s) if x is not None]
 
     def to_uid(self, uid, obj):
         s = self.online.get(uid)
@@ -1132,14 +1143,26 @@ class Server:
                 s.send({"t": "login_ok", "user": s.name, "transfer": True})
                 return "transfer"
 
+            s.companion = bool(msg.get("companion"))
             old = self.online.get(uid)
+            beside = old if old and s.companion and not old.companion else None     # the app is open: join it
+            if beside:
+                old = beside.panel
+            elif old and old.companion and not s.companion:                         # the app opens: the panel joins it
+                s.panel, old = old, None
+            elif old:                                                               # same kind: the newer one wins
+                s.panel, old.panel = old.panel, None
             if old:
                 old.send({"t": "kicked", "reason": "Logged in from another location"})
                 await self.drop(old, announce=False)
 
             me = self.store.user_by_id(uid)
             s.uid, s.name = uid, me["name"]
-            self.online[uid] = s
+            if beside and self.online.get(uid) is beside:      # it may have closed while we waited
+                beside.panel = s
+            else:
+                beside = None
+                self.online[uid] = s
             s.send({
                 "t": "login_ok",
                 "user": s.name,
@@ -1175,6 +1198,9 @@ class Server:
                     s.send(self.call_payload(gid))
             if me["muted_until"] > time.time():
                 s.send({"t": "muted", "until": me["muted_until"], "reason": me["mute_reason"]})
+            if beside:
+                log.info("panel login %s (%s)", s.name, s.peer)
+                return True
             self.broadcast({"t": "user_join", **self.user_entry(uid)}, exclude=s)
             for fid in self.store.friend_ids(uid):
                 self.push_social(fid)
@@ -1189,8 +1215,14 @@ class Server:
         if s.web_token:
             self.web_tokens.pop(s.web_token, None)
         was_online = s.uid is not None and s.uid >= 0 and self.online.get(s.uid) is s
-        if was_online:
+        stays = s.panel if was_online and s.panel is not None and not s.panel.closed else None
+        if stays:                                # the app closed but the panel is still signed in
+            self.online[s.uid] = stays
+        elif was_online:
             del self.online[s.uid]
+        elif s.companion and s.uid in self.online and self.online[s.uid].panel is s:
+            self.online[s.uid].panel = None
+        s.panel = None
         s.closed = True
         try:
             s.writer.close()
@@ -1199,9 +1231,9 @@ class Server:
             pass
         if was_online and s.uid in self.voice_of:
             self.voice_remove(s.uid)
-        if was_online:
+        if was_online and not stays:
             self.activity.pop(s.uid, None)
-        if was_online and announce:
+        if was_online and not stays and announce:
             self.broadcast({"t": "user_leave", "name": s.name})
             for fid in self.store.friend_ids(s.uid):
                 self.push_social(fid)
@@ -1217,6 +1249,9 @@ class Server:
             handler = getattr(self, f"on_{kind}", None) if isinstance(kind, str) else None
             if handler is None:
                 s.send({"t": "error", "msg": f"Unknown command {kind!r}"})
+                continue
+            if s.companion and kind not in PANEL_MAY:
+                s.send({"t": "error", "msg": "Open the full Ember app for that"})
                 continue
             if kind == "voice_data":
                 self.on_voice_data(s, msg)
@@ -1646,8 +1681,7 @@ class Server:
             self.voice_remove(uid)
         self.store.delete_account(uid)
         log.info("%s deleted their account", name)
-        s.send({"t": "kicked", "reason": "Your account was deleted"})
-        await self.drop(s)
+        await self.kick(uid, "Your account was deleted")
         self.broadcast({"t": "user_update", "old": name, **self.user_entry(uid)})
 
     async def on_dm(self, s, msg):
@@ -1852,6 +1886,8 @@ class Server:
             s.send({"t": "error", "msg": "That username is taken"})
             return
         old, s.name = s.name, name
+        if s.panel:
+            s.panel.name = name
         self.store.rename(s.uid, name)
         s.send({"t": "renamed", "name": name})
         self.broadcast({"t": "user_update", "old": old, **self.user_entry(s.uid)})
@@ -2415,8 +2451,9 @@ class Server:
     async def kick(self, uid, reason):
         target = self.online.get(uid)
         if target:
-            target.send({"t": "kicked", "reason": reason})
-            await self.drop(target)
+            for sess in filter(None, (target.panel, target)):      # the panel first, or it would stay on
+                sess.send({"t": "kicked", "reason": reason})
+                await self.drop(sess)
         for t in list(self.transfers.get(uid, ())):
             await self.drop(t, announce=False)
 
@@ -2649,7 +2686,7 @@ class Server:
             return
         self.store.ban_ip(ip, reason, s.name)
         kicked = []
-        for sess in list(self.online.values()):
+        for sess in self.everyone():
             if sess.ip == ip and not self.is_admin(sess):
                 kicked.append(sess.name)
                 sess.send({"t": "kicked", "reason": "This address was banned" + (f": {reason}" if reason else "")})
@@ -3021,7 +3058,7 @@ class Server:
         for task in (getattr(self, "background", None), getattr(self, "housekeeping", None)):
             if task:
                 task.cancel()
-        for sess in list(self.online.values()):
+        for sess in self.everyone():
             if not restarting:
                 sess.send({"t": "kicked", "reason": "The server is shutting down"})
             await self.drop(sess, announce=False)

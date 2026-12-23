@@ -229,6 +229,58 @@ async def roles(port):
     return True
 
 
+async def panel(port):
+    """P0ltergeist's Ember panel stays signed in beside the app, in any order, and can't do more than chat."""
+    watcher, _ = await try_login(port, "watcher")
+    app, _ = await try_login(port, "duo")
+    side, ok = await try_login(port, "duo", companion=True)                   # app first
+    assert ok["t"] == "login_ok"
+    watcher.send(t="msg", room="#general", text="both see this")
+    for c in (app, side):
+        assert (await c.wait_for("msg", user="watcher"))["text"] == "both see this"
+    side.send(t="dm", to="watcher", text="from the panel")
+    assert (await watcher.wait_for("dm"))["text"] == "from the panel"
+    for c in (app, side):
+        await c.wait_for("dm", text="from the panel")
+    side.send(t="admin", cmd="x")
+    await side.wait_for("error", contains="full Ember app")
+
+    app.send(t="voice_create", room="Lounge")
+    app.send(t="voice_join", room="Lounge")
+    app.w.close()                                                             # the app closes: still online
+    await asyncio.sleep(0.5)
+    watcher.send(t="dm", to="duo", text="still there?")
+    assert (await side.wait_for("dm", text="still there?"))["from"] == "watcher"
+    app, _ = await try_login(port, "duo")                                     # and opens again: both on
+    watcher.send(t="msg", room="#general", text="again")
+    for c in (app, side):
+        await c.wait_for("msg", text="again")
+    app2, _ = await try_login(port, "duo")                                    # a second app still replaces the first
+    await app.wait_for("kicked")
+    side2, _ = await try_login(port, "duo", companion=True)                   # and a second panel the first panel
+    await side.wait_for("kicked")
+    watcher.send(t="msg", room="#general", text="last")
+    for c in (app2, side2):
+        await c.wait_for("msg", text="last")
+
+    boss, _ = await try_login(port, "boss")
+    boss.send(t="admin", cmd="kick", user="duo")
+    for c in (app2, side2):                                                   # a kick reaches both
+        assert "Kicked" in (await c.wait_for("kicked"))["reason"]
+    await watcher.wait_for("user_leave", name="duo")
+
+    app, _ = await try_login(port, "duo")
+    side, _ = await try_login(port, "duo", companion=True)
+    side.w.close()                                                            # closing the panel changes nothing
+    await asyncio.sleep(0.3)
+    watcher.send(t="msg", room="#general", text="app only")
+    await app.wait_for("msg", text="app only")
+    side, _ = await try_login(port, "duo", companion=True)
+    app.send(t="delete_account", password="secret")                           # nor can it outlive the account
+    await side.wait_for("kicked")
+    return True
+
+
 def main():
     port = free_port()
     with tempfile.TemporaryDirectory() as tmp:
@@ -242,6 +294,8 @@ def main():
             print("password + account deletion ok")
             assert asyncio.run(roles(port))
             print("roles + private channels ok")
+            assert asyncio.run(panel(port))
+            print("panel beside the app ok")
         finally:
             proc.terminate()
             out = proc.communicate(timeout=5)[0]
